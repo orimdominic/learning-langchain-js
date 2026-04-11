@@ -1,7 +1,7 @@
 import { loadEnvFile } from "node:process";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { HumanMessage } from "@langchain/core/messages";
-import { PromptTemplate } from "@langchain/core/prompts";
+import { ChatPromptTemplate, PromptTemplate } from "@langchain/core/prompts";
 
 loadEnvFile();
 
@@ -10,11 +10,15 @@ const llm = new ChatAnthropic({
 	maxTokens: 100,
 });
 
-const template =
-	PromptTemplate.fromTemplate(`Answer the question based on the context provided.
-If the question cannot be answered by the information in the context, answer with "I can't currently tell".
-Context: {context}
-Question: {question}`);
+const template = ChatPromptTemplate.fromMessages([
+	"system",
+	`Answer the question based on the context provided.
+	If the question cannot be answered by the information in the context, answer with "I can't currently tell".`,
+	"Context",
+	`{context}`,
+	"Question",
+	`{question}`,
+]);
 
 const prompt = await template.invoke({
 	context: `The most recent advancements in NLP are being driven by Large Language Models (LLMs).
