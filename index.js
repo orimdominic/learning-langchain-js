@@ -1,34 +1,27 @@
+import z from "zod";
 import { loadEnvFile } from "node:process";
 import { ChatAnthropic } from "@langchain/anthropic";
-import { HumanMessage } from "@langchain/core/messages";
-import { ChatPromptTemplate, PromptTemplate } from "@langchain/core/prompts";
+import { PromptTemplate } from "@langchain/core/prompts";
 
 loadEnvFile();
 
+const answerSchema = z
+	.object({
+		anwser: z.string().describe("The answer to the user's question"),
+		justification: z.string().describe("Justification for the answer"),
+	})
+	.describe(
+		"An answer to the user's question with the justification for the answer",
+	);
+
 const llm = new ChatAnthropic({
 	apiKey: process.env.ANTHROPIC_API_KEY,
-	maxTokens: 100,
-});
+	// maxTokens: 100, // setting this value with json/structured output can cause errors when the response is cut. set the temperature instead.
+	temperature: 0.2,
+}).withStructuredOutput(answerSchema);
 
-const template = ChatPromptTemplate.fromMessages([
-	"system",
-	`Answer the question based on the context provided.
-	If the question cannot be answered by the information in the context, answer with "I can't currently tell".`,
-	"Context",
-	`{context}`,
-	"Question",
-	`{question}`,
-]);
-
-const prompt = await template.invoke({
-	context: `The most recent advancements in NLP are being driven by Large Language Models (LLMs).
-These models outperform their smaller counterparts and have become invaluable for developers who
-are creating applications with NLP capabilities. Developers can tap into these models through Hugging
-Face's \`transformers\` library, or by utilizing OpenAI and Cohere's offerings through the \`openai\`
-and \`cohere\` libraries, respectively.`,
-	question: "Which model providers offer LLMs?",
-});
-
-const completion = await llm.invoke(prompt);
+const completion = await llm.invoke(
+	"What weighs more, a pound of bricks or a pound of feathers",
+);
 
 console.log(completion);
