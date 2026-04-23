@@ -40,7 +40,7 @@ If the answer is not in the context provided, respond with 'I cannot answer that
 Context: {context}
 
 Question: {question}`);
-
+// rewrite-retrieve-read: Rewrite the query in a way that will return better results
 const rewriteTemplate =
 	ChatPromptTemplate.fromTemplate(`Be as concise as possible.
 What is a better search query for the given question?
