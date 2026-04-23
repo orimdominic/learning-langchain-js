@@ -15,7 +15,7 @@ const em = new HuggingFaceTransformersEmbeddings({
 const llm = new ChatAnthropic({
 	model: "claude-sonnet-4-5",
 	apiKey: process.env.ANTHROPIC_API_KEY,
-	temperature: 0.2,
+	temperature: 0,
 });
 
 const connStr =
@@ -34,28 +34,32 @@ const vstore = await PGVectorStore.initialize(em, {
 	},
 });
 
-const template =
+const qaTemplate =
 	ChatPromptTemplate.fromTemplate(`Answer the question based only on the context provided.
-If you the answer is not in the context provided, respond with 'I cannot answer that based on the context I have'
+If the answer is not in the context provided, respond with 'I cannot answer that based on the context I have'
 Context: {context}
 
 Question: {question}`);
 
-const question = "How is he a tyrant?";
-// {
-// 	const chain = template.pipe(llm).pipe(new StringOutputParser());
-// 	const retriever = vstore.asRetriever();
-// 	const docs = await retriever.invoke(question);
-// 	const result = await chain.invoke({ context: docs, question });
-// 	console.log(result);
-// }
-// OR
-{
-	const lambdaFn = RunnableLambda.from(async function (q) {
-		const retriever = vstore.asRetriever();
-		const docs = await retriever.invoke(q);
-		const prompt = await template.invoke({ context: docs, question: q });
-		return await llm.pipe(new StringOutputParser()).invoke(prompt);
-	});
-	console.log(await lambdaFn.invoke(question));
-}
+const rewriteTemplate =
+	ChatPromptTemplate.fromTemplate(`Be as concise as possible.
+What is a better search query for the given question?
+Question: {question}.
+End the query with **`);
+
+const question = `Today I woke up and brushed my teeth, then I sat down to read
+the news. What was the cause of the declaration of independence?`;
+
+const rewriter = rewriteTemplate.pipe(llm).pipe(function (msg) {
+	return msg.content.replaceAll('"', "").replaceAll("**", "");
+});
+
+const lambdaFn = RunnableLambda.from(async function (input) {
+	const newQuery = await rewriter.invoke({ question: input });
+	console.log("newQuery", newQuery);
+	const docs = await vstore.asRetriever().invoke(newQuery);
+	const prompt = await qaTemplate.invoke({ context: docs, question: input });
+	return await llm.pipe(new StringOutputParser()).invoke(prompt);
+});
+
+console.log(await lambdaFn.invoke(question));
