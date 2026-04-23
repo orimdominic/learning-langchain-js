@@ -3,9 +3,8 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { PGVectorStore } from "@langchain/community/vectorstores/pgvector";
 import { HuggingFaceTransformersEmbeddings } from "@langchain/community/embeddings/huggingface_transformers";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
-import { RunnableLambda } from "@langchain/core/runnables";
+import { Runnable, RunnableLambda } from "@langchain/core/runnables";
 import { StringOutputParser } from "@langchain/core/output_parsers";
-import { SystemMessage } from "langchain";
 
 loadEnvFile();
 
@@ -40,73 +39,61 @@ the news. What was the cause of the declaration of independence?`;
 
 const qaTemplate =
   ChatPromptTemplate.fromTemplate(`Answer the question based only on the context provided.
-If the answer is not in the context provided, respond with 'I cannot answer that based on the context I have'.
 Be as concise as possible.
 Context: {context}
 
 Question: {question}`);
-// multi-query retrieval: Generate multiple queries based on the user's initial query in parallel,
-// insert the results of all queries into the prompt + the iitial query to generate a final
-// output
+// RAG-fusion: do multi-query and then apply reranking using receprocal rank fusion algo
+// to all retrieved docs. RRF is well-suited for combining results from queries that
+// might have different scales or distributions of scores.
 const multiQueryTemplate = ChatPromptTemplate.fromTemplate(
-  `You are an AI language model assistant. Your task is to generate 
-three different versions of the given question to retrieve relevant documents from a vector 
-database. By generating multiple perspectives on the user question, your goal is to
-help the user overcome some of the limitations of the distance-based similarity search. 
-Provide these alternative questions separated by the newline character.
-Original question: {question}`,
+  `You are a helpful assistant that generates multiple search queries based on a single input query.
+Generate multiple search queries related to: {question}
+Output (4 queries):`,
 );
-const rewriter = multiQueryTemplate.pipe(llm).pipe(function (msg) {
-  return msg.content.split("\n");
+const queriesGen = multiQueryTemplate.pipe(llm).pipe(function (msg) {
+  return msg.content.split("\n").filter((s) => s.length > 0);
 });
 
-{
-  const lambdaFn = RunnableLambda.from(async function (input) {
-    const rewrittenQueriesStrings = await rewriter.invoke({ question: input });
-    let docs = await Promise.all(
-      rewrittenQueriesStrings
-        .filter((qs) => qs.length > 0)
-        .map((qs) => vstore.asRetriever().invoke(qs)),
-    );
-    docs = docs.flat();
+function reciprocalRankFusion(resultsSets, k = 60) {
+  const scores = new Map();
 
-    const seenIds = new Set();
-    const consolidatedDocs = docs.reduce((acc, doc) => {
-      if (seenIds.has(doc.id)) return acc;
-      seenIds.add(doc.id);
-      acc.push(doc);
-      return acc;
-    }, []);
+  resultsSets.forEach((results) => {
+    results.forEach((doc, index) => {
+      const id = doc.id;
+      const rank = index + 1;
+      const currentScore = scores.get(id)?.score || 0;
 
-    const prompt = await qaTemplate.invoke({
-      context: consolidatedDocs,
-      question: input,
+      // Calculate and accumulate RRF score
+      scores.set(id, {
+        doc,
+        score: currentScore + 1 / (k + rank),
+      });
     });
-
-    return await llm.pipe(new StringOutputParser()).invoke(prompt);
   });
 
-  console.log("Method I:", await lambdaFn.invoke(question));
+  // Sort by score in descending order
+  return Array.from(scores.values())
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.doc);
 }
 
 {
   const retriever = vstore.asRetriever();
-  const chain = rewriter.pipe(retriever.batch.bind(retriever)).pipe((docs) => {
-    const consolidatedDocs = [];
-    const seenIds = new Set();
+  const chain = queriesGen
+    .pipe(retriever.batch.bind(retriever))
+    .pipe(reciprocalRankFusion);
 
-    docs.flat().forEach((doc) => {
-      if (!seenIds.has(doc.id)) {
-        consolidatedDocs.push(doc);
-        seenIds.add(doc.id);
-      }
-    });
-
-    return docs;
+  const lambdaFn = RunnableLambda.from(async function (input) {
+    const docs = await chain.invoke({ question: input });
+    const prompt = await qaTemplate.invoke({ context: docs, question: input });
+    return await llm.pipe(new StringOutputParser()).invoke(prompt);
   });
 
-  const docs = await chain.invoke({ question });
-  const prompt = await qaTemplate.invoke({ context: docs, question: question });
-  const result = await llm.pipe(new StringOutputParser()).invoke(prompt);
-  console.log("Method II:", result);
+  const result = await lambdaFn.invoke(question);
+  console.log(result);
 }
+
+// RAG-Fusion’s strength lies in its ability to capture the user’s intended expression, 
+// navigate complex queries, and broaden the scope of retrieved documents, enabling 
+// serendipitous discovery.
